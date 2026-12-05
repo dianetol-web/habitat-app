@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0E9384">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icono.svg">
+<title>Informes Hábitat</title>
+<style>
+:root{--teal:#0E9384;--blue:#1E6FA8;--navy:#0B3B4F;--line:#E2ECEE;--bg:#F4F9F9;--muted:#5E7680;--ok:#12805C;--warn:#B7791F;--bad:#C53030}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,"Segoe UI",sans-serif;background:var(--bg);color:var(--navy)}
+header{background:linear-gradient(90deg,var(--teal),var(--blue));color:#fff;padding:14px 16px;position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px}
+header h1{font-size:18px;margin:0;flex:1}
+header button{background:rgba(255,255,255,.2);border:0;color:#fff;border-radius:8px;padding:6px 10px;font-size:14px}
+main{padding:12px;max-width:640px;margin:auto;padding-bottom:90px}
+h2{font-size:14px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:18px 4px 8px;display:flex;gap:8px;align-items:center}
+.n{background:var(--bad);color:#fff;border-radius:20px;padding:1px 8px;font-size:12px}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+.item{display:flex;justify-content:space-between;align-items:center;cursor:pointer;gap:10px}
+.item b{font-size:16px}
+.muted{color:var(--muted);font-size:13px}
+.pill{font-size:12px;border-radius:20px;padding:3px 9px;background:#E6F6F3;color:var(--teal);white-space:nowrap}
+.pill.warn{background:#FEF3DC;color:var(--warn)} .pill.bad{background:#FDE2E2;color:var(--bad)} .pill.ok{background:#DDF5EA;color:var(--ok)}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+input,textarea{width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;font-size:16px;font-family:inherit}
+.btn{display:block;width:100%;border:0;border-radius:12px;padding:14px;font-size:16px;font-weight:600;margin-top:12px;background:var(--teal);color:#fff}
+.btn.no{background:#fff;color:var(--bad);border:1px solid var(--bad)}
+.btn:disabled{opacity:.5}
+.dato{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
+.dato span:last-child{text-align:right;font-weight:600}
+.img{width:100%;border:1px solid var(--line);border-radius:10px;margin-top:8px}
+a{color:var(--blue)}
+#msg{position:fixed;bottom:16px;left:16px;right:16px;background:var(--navy);color:#fff;padding:12px;border-radius:12px;display:none;text-align:center;z-index:9}
+.fab{position:fixed;right:18px;bottom:22px;width:56px;height:56px;border-radius:50%;border:0;background:var(--teal);color:#fff;font-size:30px;box-shadow:0 6px 18px rgba(11,59,79,.3)}
+</style>
+</head>
+<body>
+<header><h1 id="titulo">Informes Hábitat</h1><button id="btnVolver" hidden>‹ Volver</button><button id="btnRec">↻</button></header>
+<main id="app"></main>
+<div id="msg"></div>
+<script>
+const REPO = "dianetol-web/habitat-minvu", WF = "minvu.yml", DATA = "informes.json";
+const API = "https://api.github.com/repos/" + REPO;
+const GRUPOS = [
+  ["nuevo","Falta certificado de contribuciones","bad"],
+  ["en_proceso","En proceso","warn"],
+  ["para_visar","Para visar","bad"],
+  ["aprobado","Visados: enviar","ok"],
+  ["rechazado","Visados: no enviar",""],
+];
+let token = localStorage.getItem("gh_token") || "", datos = {informes:[]}, sha = null, actual = null;
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const FI = "Falta Información.";
+function aviso(t){const m=$("#msg");m.textContent=t;m.style.display="block";clearTimeout(aviso.t);aviso.t=setTimeout(()=>m.style.display="none",3500)}
+async function gh(path, opt={}){
+  const r = await fetch(API+path, {...opt, headers:{Authorization:"Bearer "+token, Accept:"application/vnd.github+json", ...(opt.body?{"Content-Type":"application/json"}:{})}});
+  if(r.status===404) return {__404:true};
+  if(!r.ok) throw new Error("GitHub " + r.status);
+  return r.status===204 ? null : r.json();
+}
+const b64e = s => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+const b64d = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g,"")), c=>c.charCodeAt(0)));
+const archivoB64 = f => new Promise((ok,mal)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(",")[1]);r.onerror=mal;r.readAsDataURL(f)});
+
+async function cargar(){
+  const f = await gh("/contents/"+DATA);
+  if(f.__404){datos={informes:[]};sha=null}else{datos=JSON.parse(b64d(f.content));sha=f.sha}
+  datos.informes.forEach(x=>x.estado ||= "nuevo");
+}
+async function guardar(msg){
+  const r = await gh("/contents/"+DATA,{method:"PUT",body:JSON.stringify({message:msg||"app: actualiza informes",content:b64e(JSON.stringify(datos,null,1)),...(sha?{sha}:{})})});
+  sha = r.content.sha;
+}
+const pendientes = () => datos.informes.filter(x=>x.estado==="nuevo"||x.estado==="para_visar").length;
+
+function vistaConfig(){
+  $("#titulo").textContent="Configurar"; $("#btnVolver").hidden=!token;
+  $("#app").innerHTML = `<div class="card"><p>Pega tu clave de acceso de GitHub. Queda guardada solo en este teléfono.</p>
+  <label>Clave</label><input id="tok" type="password" autocomplete="off">
+  <button class="btn" id="okTok">Guardar</button></div>`;
+  $("#okTok").onclick = () => {token=$("#tok").value.trim(); localStorage.setItem("gh_token",token); inicio()};
+}
+function vistaLista(){
+  actual=null; $("#titulo").textContent="Informes Hábitat"; $("#btnVolver").hidden=true;
+  document.title = pendientes() ? `(${pendientes()}) Informes Hábitat` : "Informes Hábitat";
+  let h = "";
+  for(const [k,t,c] of GRUPOS){
+    const l = datos.informes.filter(x=>x.estado===k).sort((a,b)=>(b.creado||"").localeCompare(a.creado||""));
+    if(!l.length && k!=="nuevo" && k!=="para_visar") continue;
+    h += `<h2>${t}${l.length&&c==="bad"?`<span class="n">${l.length}</span>`:""}</h2>`;
+    h += l.length ? l.map(x=>`<div class="card item" data-rol="${esc(x.rol)}"><div><b>Rol ${esc(x.rol)}</b>
+      <div class="muted">${esc(x.tgr?.direccion||x.direccion||"")} ${x.cliente?"· "+esc(x.cliente):""}</div></div><span class="pill ${c}">›</span></div>`).join("")
+      : `<div class="muted" style="margin:0 4px 8px">Nada pendiente.</div>`;
+  }
+  $("#app").innerHTML = h + `<button class="fab" id="nuevo" title="Agregar informe a mano">+</button>`;
+  document.querySelectorAll(".item").forEach(e=>e.onclick=()=>vistaInforme(e.dataset.rol));
+  $("#nuevo").onclick = vistaNuevo;
+}
+function vistaNuevo(){
+  $("#titulo").textContent="Agregar informe"; $("#btnVolver").hidden=false;
+  $("#app").innerHTML = `<div class="card"><div class="muted">Los pedidos de la página web entran solos. Esto es para agregar uno a mano.</div>
+  <label>Rol (manzana-predio)</label><input id="rol" placeholder="144-158" inputmode="numeric">
+  <label>Cliente</label><input id="cli"><label>Correo del cliente</label><input id="cor" type="email">
+  <button class="btn" id="crear">Agregar</button></div>`;
+  $("#crear").onclick = async () => {
+    const m=$("#rol").value.trim().match(/^0*(\d+)\s*-\s*0*(\d+)$/);
+    if(!m) return aviso("Rol con formato 144-158");
+    const rol=`${m[1]}-${m[2]}`;
+    if(datos.informes.some(x=>x.rol===rol)) return aviso("Ese rol ya existe");
+    datos.informes.push({rol,cliente:$("#cli").value.trim(),correo:$("#cor").value.trim(),creado:new Date().toISOString(),estado:"nuevo"});
+    await guardar("app: nuevo informe "+rol); vistaInforme(rol);
+  };
+}
+async function verArchivo(rol, nombre, cont){
+  const f = await gh(`/contents/resultados/${rol}/${encodeURIComponent(nombre)}`);
+  if(f.__404||!f.content) return;
+  const tipo = nombre.endsWith(".pdf") ? "application/pdf" : "image/png";
+  const bin = Uint8Array.from(atob(f.content.replace(/\n/g,"")), c=>c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bin],{type:tipo}));
+  cont.insertAdjacentHTML("beforeend", tipo==="image/png" ? `<a href="${url}" target="_blank"><img class="img" src="${url}" alt="${esc(nombre)}"></a>`
+    : `<p><a href="${url}" target="_blank">Abrir ${esc(nombre)}</a></p>`);
+}
+function vistaInforme(rol){
+  const inf = datos.informes.find(x=>x.rol===rol); actual=inf;
+  $("#titulo").textContent="Rol "+rol; $("#btnVolver").hidden=false;
+  const cab = `<div class="muted">${esc(inf.cliente||"")} ${inf.correo?"· "+esc(inf.correo):""}</div>`;
+  if(inf.estado==="nuevo"){
+    $("#app").innerHTML = `<div class="card">${cab}<p><b>Sube el certificado de deuda de contribuciones (TGR)</b> de este rol, en PDF.</p>
+      <input type="file" id="pdf" accept="application/pdf">
+      <button class="btn" id="subir" disabled>Subir y procesar</button>
+      <div class="muted" style="margin-top:8px">Al subirlo, la nube ingresa la solicitud en MINVU y busca al propietario en el Conservador.</div></div>`;
+    $("#pdf").onchange = () => $("#subir").disabled = !$("#pdf").files.length;
+    $("#subir").onclick = async () => {
+      $("#subir").disabled = true; $("#subir").textContent = "Subiendo…";
+      try{
+        const ruta = `/contents/certificados/tgr_${rol}.pdf`, prev = await gh(ruta);
+        await gh(ruta,{method:"PUT",body:JSON.stringify({message:"app: certificado TGR "+rol,content:await archivoB64($("#pdf").files[0]),...(prev.sha?{sha:prev.sha}:{})})});
+        await cargar(); const i = datos.informes.find(x=>x.rol===rol); i.estado="en_proceso"; i.cert_subido=new Date().toISOString();
+        await guardar("app: en proceso "+rol);
+        await gh(`/actions/workflows/${WF}/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol,comuna:"PUERTO VARAS"}})});
+        aviso("Listo. Te aviso cuando esté para visar."); vistaLista();
+      }catch(e){ aviso("No se pudo subir: "+e.message); $("#subir").disabled=false; $("#subir").textContent="Subir y procesar"; }
+    };
+    return;
+  }
+  if(inf.estado==="en_proceso"){
+    $("#app").innerHTML = `<div class="card">${cab}<p>Procesando en la nube (unos minutos). Toca ↻ para revisar.</p></div>`;
+    return;
+  }
+  const t = inf.tgr || {};
+  const datosHtml = [["Propietario",t.propietario],["Dirección",t.direccion],["Comuna",t.comuna],["Rol TGR",t.rol_tgr],["Deuda contribuciones (CLP)",t.deuda_total_clp]]
+    .map(([a,b])=>`<div class="dato"><span>${a}</span><span>${esc(b||FI)}</span></div>`).join("");
+  const visado = inf.estado==="aprobado"||inf.estado==="rechazado";
+  $("#app").innerHTML = `<div class="card">${cab}${datosHtml}<div id="res"><label>Resultados</label></div>
+    ${visado ? `<p><span class="pill ${inf.estado==="aprobado"?"ok":""}">${inf.estado==="aprobado"?"Visado: enviar":"Visado: no enviar"}</span> ${esc(inf.nota_visado||"")}</p>`
+    : `<label>Nota (opcional)</label><textarea id="nota" rows="2"></textarea>
+       <button class="btn" id="si">Visar: enviar</button><button class="btn no" id="no">No enviar</button>`}</div>`;
+  const res = $("#res");
+  (inf.archivos||[]).filter(n=>/\.(png|pdf)$/.test(n)).forEach(n=>verArchivo(rol,n,res));
+  if(!(inf.archivos||[]).length) res.insertAdjacentHTML("beforeend",`<div class="muted">${FI}</div>`);
+  if(!visado){
+    const visar = async (estado) => {
+      await cargar(); const i = datos.informes.find(x=>x.rol===rol);
+      i.estado=estado; i.nota_visado=$("#nota").value.trim(); i.visado=new Date().toISOString();
+      await guardar("app: visado "+estado+" "+rol); aviso("Visado guardado"); vistaLista();
+    };
+    $("#si").onclick = () => visar("aprobado");
+    $("#no").onclick = () => visar("rechazado");
+  }
+}
+async function revisarNuevos(){
+  const antes = pendientes();
+  try{ await cargar(); }catch(e){ return; }
+  const ahora = pendientes();
+  if(ahora > antes && "Notification" in window && Notification.permission==="granted")
+    new Notification("Informes Hábitat", {body:`Tienes ${ahora} informe(s) pendiente(s)`, icon:"icono.svg"});
+  if(!actual) vistaLista();
+}
+async function inicio(){
+  if(!token) return vistaConfig();
+  try{ await cargar(); actual ? vistaInforme(actual.rol) : vistaLista(); }
+  catch(e){ aviso("No se pudo conectar: "+e.message); vistaConfig(); }
+  if("Notification" in window && Notification.permission==="default") Notification.requestPermission();
+}
+$("#btnVolver").onclick = vistaLista;
+$("#btnRec").onclick = inicio;
+$("#titulo").ondblclick = vistaConfig;
+setInterval(revisarNuevos, 60000);
+inicio();
+</script>
+</body>
+</html>
