@@ -48,7 +48,8 @@ const GRUPOS = [
   ["nuevo","Falta certificado de contribuciones","bad"],
   ["en_proceso","En proceso","warn"],
   ["para_visar","Para visar","bad"],
-  ["aprobado","Visados: enviar","ok"],
+  ["aprobado","Enviándose al cliente","ok"],
+  ["enviado","Enviados al cliente","ok"],
   ["rechazado","Visados: no enviar",""],
 ];
 let token = localStorage.getItem("gh_token") || "", datos = {informes:[]}, sha = null, actual = null;
@@ -159,13 +160,13 @@ function vistaInforme(rol){
     return;
   }
   const t = inf.tgr || {};
-  const datosHtml = [["Propietario",t.propietario],["Dirección",t.direccion],["Comuna",t.comuna],["Rol TGR",t.rol_tgr],["Deuda contribuciones (CLP)",t.deuda_total_clp]]
+  const datosHtml = [["Informe",inf.plan],["Para",inf.para],["Propietario",t.propietario],["Dirección",t.direccion],["Comuna",t.comuna],["Rol TGR",t.rol_tgr],["Deuda contribuciones (CLP)",t.deuda_total_clp]]
     .map(([a,b])=>`<div class="dato"><span>${a}</span><span>${esc(b||FI)}</span></div>`).join("");
-  const visado = inf.estado==="aprobado"||inf.estado==="rechazado";
+  const visado = ["aprobado","rechazado","enviado"].includes(inf.estado);
   $("#app").innerHTML = `<div class="card">${cab}${datosHtml}<div id="res"><label>Resultados</label></div>
-    ${visado ? `<p><span class="pill ${inf.estado==="aprobado"?"ok":""}">${inf.estado==="aprobado"?"Visado: enviar":"Visado: no enviar"}</span> ${esc(inf.nota_visado||"")}</p>`
+    ${visado ? `<p><span class="pill ${inf.estado==="aprobado"?"ok":""}">${inf.estado==="enviado"?"Enviado a "+esc(inf.correo)+" "+esc((inf.enviado||"").slice(0,10)):inf.estado==="aprobado"?"Enviándose…":"Visado: no enviar"}</span> ${esc(inf.nota_visado||"")}</p>`
     : `<label>Nota (opcional)</label><textarea id="nota" rows="2"></textarea>
-       <button class="btn" id="si">Visar: enviar</button><button class="btn no" id="no">No enviar</button>`}</div>`;
+       <button class="btn" id="si">Visar y enviar a ${esc(inf.correo||FI)}</button><button class="btn no" id="no">No enviar</button>`}</div>`;
   const res = $("#res");
   (inf.archivos||[]).filter(n=>/\.(png|pdf)$/.test(n)).forEach(n=>verArchivo(rol,n,res));
   if(!(inf.archivos||[]).length) res.insertAdjacentHTML("beforeend",`<div class="muted">${FI}</div>`);
@@ -173,9 +174,11 @@ function vistaInforme(rol){
     const visar = async (estado) => {
       await cargar(); const i = datos.informes.find(x=>x.rol===rol);
       i.estado=estado; i.nota_visado=$("#nota").value.trim(); i.visado=new Date().toISOString();
-      await guardar("app: visado "+estado+" "+rol); aviso("Visado guardado"); vistaLista();
+      await guardar("app: visado "+estado+" "+rol);
+      if(estado==="aprobado") await gh(`/actions/workflows/enviar.yml/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol}})});
+      aviso(estado==="aprobado"?"Enviándose al cliente…":"Visado guardado"); vistaLista();
     };
-    $("#si").onclick = () => visar("aprobado");
+    $("#si").onclick = () => { if(!/@/.test(inf.correo||"")) return aviso("Falta el correo del cliente"); visar("aprobado"); };
     $("#no").onclick = () => visar("rechazado");
   }
 }
