@@ -132,6 +132,8 @@ function vistaInforme(rol){
   if(inf.estado==="nuevo"){
     $("#app").innerHTML = `<div class="card">${cab}<p><b>Sube el certificado de deuda de contribuciones (TGR)</b> de este rol, en PDF.</p>
       <input type="file" id="pdf" accept="application/pdf">
+      <p><b>Tasación online de Propiteq</b> (EV), en PDF.</p>
+      <input type="file" id="ev" accept="application/pdf">
       <button class="btn" id="subir" disabled>Subir y procesar</button>
       <div class="muted" style="margin-top:8px">Al subirlo, la nube ingresa la solicitud en MINVU y busca al propietario en el Conservador.</div></div>`;
     $("#pdf").onchange = () => $("#subir").disabled = !$("#pdf").files.length;
@@ -140,6 +142,10 @@ function vistaInforme(rol){
       try{
         const ruta = `/contents/certificados/tgr_${rol}.pdf`, prev = await gh(ruta);
         await gh(ruta,{method:"PUT",body:JSON.stringify({message:"app: certificado TGR "+rol,content:await archivoB64($("#pdf").files[0]),...(prev.sha?{sha:prev.sha}:{})})});
+        if($("#ev").files.length){
+          const rev = `/contents/certificados/ev_${rol}.pdf`, pev = await gh(rev);
+          await gh(rev,{method:"PUT",body:JSON.stringify({message:"app: tasación Propiteq "+rol,content:await archivoB64($("#ev").files[0]),...(pev.sha?{sha:pev.sha}:{})})});
+        }
         await cargar(); const i = datos.informes.find(x=>x.rol===rol); i.estado="en_proceso"; i.cert_subido=new Date().toISOString();
         await guardar("app: en proceso "+rol);
         await gh(`/actions/workflows/${WF}/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol,comuna:"PUERTO VARAS"}})});
