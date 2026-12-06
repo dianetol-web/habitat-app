@@ -168,8 +168,12 @@ function vistaInforme(rol){
     : `<label>Nota (opcional)</label><textarea id="nota" rows="2"></textarea>
        <button class="btn" id="si">Visar y enviar a ${esc(inf.correo||FI)}</button><button class="btn no" id="no">No enviar</button>`}</div>`;
   const res = $("#res");
-  (inf.archivos||[]).filter(n=>/\.(png|pdf)$/.test(n)).forEach(n=>verArchivo(rol,n,res));
-  if(!(inf.archivos||[]).length) res.insertAdjacentHTML("beforeend",`<div class="muted">${FI}</div>`);
+  const arch = inf.archivos||[];
+  const vistas = arch.filter(n=>/^vista_\d+\.png$/.test(n)).sort();
+  // Primero el PDF del informe completo, después cada página para leerlo aquí mismo
+  (async()=>{ for(const n of [...arch.filter(n=>/^Informe_.*\.pdf$/.test(n)), ...vistas]) await verArchivo(rol,n,res); })();
+  if(!vistas.length && arch.length) arch.filter(n=>/\.(png|pdf)$/.test(n)).forEach(n=>verArchivo(rol,n,res));
+  if(!arch.length) res.insertAdjacentHTML("beforeend",`<div class="muted">${FI}</div>`);
   if(!visado){
     const visar = async (estado) => {
       await cargar(); const i = datos.informes.find(x=>x.rol===rol);
