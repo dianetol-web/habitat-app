@@ -42,7 +42,7 @@ a{color:var(--blue)}
 <main id="app"></main>
 <div id="msg"></div>
 <script>
-const REPO = "dianetol-web/habitat-minvu", WF = "minvu.yml", DATA = "informes.json";
+const REPO = "dianetol-web/habitat-minvu", WF = "minvu.yml", WF_BASES = "informe_bases.yml", DATA = "informes.json";
 const API = "https://api.github.com/repos/" + REPO;
 const GRUPOS = [
   ["nuevo","Falta certificado de contribuciones","bad"],
@@ -77,6 +77,40 @@ async function guardar(msg){
   const r = await gh("/contents/"+DATA,{method:"PUT",body:JSON.stringify({message:msg||"app: actualiza informes",content:b64e(JSON.stringify(datos,null,1)),...(sha?{sha}:{})})});
   sha = r.content.sha;
 }
+// Modo mantenimiento de la página web (Diane, 11-12-2026): estado_pagina.json en el repo público habitat-app,
+// que la página lee con mantenimiento.js. Tarda 1 a 10 minutos en verse en la página.
+const API_APP = "https://api.github.com/repos/dianetol-web/habitat-app/contents/estado_pagina.json";
+let mant = null, mantSha = null;
+async function leerMant(){
+  try{
+    const r = await fetch(API_APP, {headers:{Authorization:"Bearer "+token, Accept:"application/vnd.github+json"}});
+    if(r.status===404){mant={mantenimiento:false};mantSha=null;return}
+    if(!r.ok) throw 0;
+    const f = await r.json(); mant = JSON.parse(b64d(f.content)); mantSha = f.sha;
+  }catch(e){ mant = null; }
+}
+function tarjetaMant(){
+  if(!mant) return `<div class="card muted">Página web: no se pudo leer su estado.</div>`;
+  const on = mant.mantenimiento===true;
+  return `<div class="card"><div class="item" style="cursor:default"><div><b>Página web</b>
+    <div class="muted">${on?"En mantenimiento desde "+esc((mant.cambiado||"").slice(0,16).replace("T"," ")):"En línea"}</div></div>
+    <span class="pill ${on?"warn":"ok"}">${on?"Mantenimiento":"En línea"}</span></div>
+    <button class="btn ${on?"":"no"}" id="btnMant">${on?"Volver a poner en línea":"Poner en mantenimiento"}</button></div>`;
+}
+async function cambiarMant(){
+  const on = !(mant&&mant.mantenimiento===true);
+  if(!confirm(on?"¿Poner la página en mantenimiento? Los visitantes verán un aviso.":"¿Volver a poner la página en línea?")) return;
+  $("#btnMant").disabled = true;
+  try{
+    const nuevo = {mantenimiento:on, mensaje:"Estamos haciendo mejoras en la página. Vuelve a visitarnos pronto.", cambiado:new Date().toISOString()};
+    const r = await fetch(API_APP,{method:"PUT",headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json","Content-Type":"application/json"},
+      body:JSON.stringify({message:"app: pagina "+(on?"en mantenimiento":"en linea"),content:b64e(JSON.stringify(nuevo,null,1)),...(mantSha?{sha:mantSha}:{})})});
+    if(!r.ok) throw new Error("GitHub "+r.status);
+    mantSha = (await r.json()).content.sha; mant = nuevo;
+    aviso(on?"Listo: en 1 a 10 minutos la página muestra el aviso.":"Listo: en 1 a 10 minutos la página vuelve a verse.");
+  }catch(e){ aviso("No se pudo cambiar: "+e.message); }
+  vistaLista();
+}
 const pendientes = () => datos.informes.filter(x=>x.estado==="nuevo"||x.estado==="para_visar").length;
 
 function vistaConfig(){
@@ -98,8 +132,9 @@ function vistaLista(){
       <div class="muted">${esc(x.tgr?.direccion||x.direccion||"")} ${x.cliente?"· "+esc(x.cliente):""}</div></div><span class="pill ${c}">›</span></div>`).join("")
       : `<div class="muted" style="margin:0 4px 8px">Nada pendiente.</div>`;
   }
-  $("#app").innerHTML = h + `<button class="fab" id="nuevo" title="Agregar informe a mano">+</button>`;
-  document.querySelectorAll(".item").forEach(e=>e.onclick=()=>vistaInforme(e.dataset.rol));
+  $("#app").innerHTML = tarjetaMant() + h + `<button class="fab" id="nuevo" title="Agregar informe a mano">+</button>`;
+  if($("#btnMant")) $("#btnMant").onclick = cambiarMant;
+  document.querySelectorAll(".item[data-rol]").forEach(e=>e.onclick=()=>vistaInforme(e.dataset.rol));
   $("#nuevo").onclick = vistaNuevo;
 }
 function vistaNuevo(){
@@ -117,26 +152,51 @@ function vistaNuevo(){
     await guardar("app: nuevo informe "+rol); vistaInforme(rol);
   };
 }
+// Baja el archivo tal cual (sirve también para PDF de más de 1 MB)
 async function verArchivo(rol, nombre, cont){
-  const f = await gh(`/contents/resultados/${rol}/${encodeURIComponent(nombre)}`);
-  if(f.__404||!f.content) return;
-  const tipo = nombre.endsWith(".pdf") ? "application/pdf" : "image/png";
-  const bin = Uint8Array.from(atob(f.content.replace(/\n/g,"")), c=>c.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bin],{type:tipo}));
-  cont.insertAdjacentHTML("beforeend", tipo==="image/png" ? `<a href="${url}" target="_blank"><img class="img" src="${url}" alt="${esc(nombre)}"></a>`
-    : `<p><a href="${url}" target="_blank">Abrir ${esc(nombre)}</a></p>`);
+  const r = await fetch(`${API}/contents/resultados/${rol}/${encodeURIComponent(nombre)}`, {headers:{Authorization:"Bearer "+token, Accept:"application/vnd.github.raw"}});
+  if(!r.ok) return;
+  const tipo = nombre.endsWith(".pdf") ? "application/pdf" : nombre.endsWith(".jpg") ? "image/jpeg" : "image/png";
+  const url = URL.createObjectURL(new Blob([await r.arrayBuffer()],{type:tipo}));
+  cont.insertAdjacentHTML("beforeend", tipo.startsWith("image/") ? `<a href="${url}" target="_blank"><img class="img" src="${url}" alt="${esc(nombre)}"></a>`
+    : `<p><a href="${url}" target="_blank" download="${esc(nombre)}">Abrir ${esc(nombre)} (el archivo exacto que se adjunta)</a></p>`);
+}
+// Correo que sale al presionar «Visar y enviar». Copia EXACTA de enviar() en DRIVE\Codigo.gs (Apps Script):
+// si se cambia allá, cambiarlo aquí también.
+function correoQueSale(inf){
+  const nombre = (inf.cliente||"").trim();
+  return {
+    de: "Hábitat Inmobiliario (tu Gmail)",
+    para: inf.correo || FI,
+    asunto: "Tu informe Hábitat Inmobiliario – rol " + inf.rol,
+    cuerpo: "Hola" + (nombre ? " " + nombre : "") + ",\n\nAdjuntamos tu informe del rol " + inf.rol + ".\n" +
+      "- Es referencial y no reemplaza una tasación.\n- Dudas: responde este correo.\n\nHábitat Inmobiliario",
+    adjunto: "Informe_" + inf.rol + ".pdf"
+  };
 }
 function vistaInforme(rol){
   const inf = datos.informes.find(x=>x.rol===rol); actual=inf;
   $("#titulo").textContent="Rol "+rol; $("#btnVolver").hidden=false;
   const cab = `<div class="muted">${esc(inf.cliente||"")} ${inf.correo?"· "+esc(inf.correo):""}</div>`;
   if(inf.estado==="nuevo"){
-    $("#app").innerHTML = `<div class="card">${cab}<p><b>Sube el certificado de deuda de contribuciones (TGR)</b> de este rol, en PDF.</p>
+    $("#app").innerHTML = `<div class="card">${cab}<p><b>Informe solo con las bases</b> (Puerto Varas). No necesita certificados ni tu computador; lo que no está en las bases sale como «${FI}».</p>
+      <button class="btn" id="bases">Hacer informe con las bases</button>
+      <div class="muted" style="margin-top:8px">No se envía nada: queda «Para visar» y tú lo revisas completo aquí.</div></div>
+      <div class="card"><p><b>Sube el certificado de deuda de contribuciones (TGR)</b> de este rol, en PDF.</p>
       <input type="file" id="pdf" accept="application/pdf">
       <p><b>Tasación online de Propiteq</b> (EV), en PDF.</p>
       <input type="file" id="ev" accept="application/pdf">
       <button class="btn" id="subir" disabled>Subir y procesar</button>
       <div class="muted" style="margin-top:8px">Al subirlo, la nube ingresa la solicitud en MINVU y busca al propietario en el Conservador.</div></div>`;
+    $("#bases").onclick = async () => {
+      $("#bases").disabled = true; $("#bases").textContent = "Pidiendo a la nube…";
+      try{
+        await cargar(); const i = datos.informes.find(x=>x.rol===rol); i.estado="en_proceso"; i.tipo="bases"; i.pedido_bases=new Date().toISOString();
+        await guardar("app: informe con bases "+rol);
+        await gh(`/actions/workflows/${WF_BASES}/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol}})});
+        aviso("Listo. En unos 5 minutos queda para visar."); vistaLista();
+      }catch(e){ aviso("No se pudo pedir: "+e.message); $("#bases").disabled=false; $("#bases").textContent="Hacer informe con las bases"; }
+    };
     $("#pdf").onchange = () => $("#subir").disabled = !$("#pdf").files.length;
     $("#subir").onclick = async () => {
       $("#subir").disabled = true; $("#subir").textContent = "Subiendo…";
@@ -163,16 +223,27 @@ function vistaInforme(rol){
   const datosHtml = [["Informe",inf.plan],["Para",inf.para],["Propietario",t.propietario],["Dirección",t.direccion],["Comuna",t.comuna],["Rol TGR",t.rol_tgr],["Deuda contribuciones (CLP)",t.deuda_total_clp]]
     .map(([a,b])=>`<div class="dato"><span>${a}</span><span>${esc(b||FI)}</span></div>`).join("");
   const visado = ["aprobado","rechazado","enviado"].includes(inf.estado);
-  $("#app").innerHTML = `<div class="card">${cab}${datosHtml}<div id="res"><label>Resultados</label></div>
+  const arch = inf.archivos||[];
+  const c = correoQueSale(inf), hayPdf = arch.includes(c.adjunto);
+  const vistas = arch.filter(n=>/^vista_\d+\.(jpg|png)$/.test(n)).sort();
+  const dato = (a,b) => `<div class="dato"><span>${a}</span><span>${esc(b)}</span></div>`;
+  $("#app").innerHTML = `<div class="card">${cab}${datosHtml}</div>
+    <div class="card"><b>Lo que se enviará</b>
+      ${dato("De",c.de)}${dato("Para",c.para)}${dato("Asunto",c.asunto)}
+      <label>Mensaje</label><div style="white-space:pre-wrap;font-size:14px;background:var(--bg);border-radius:10px;padding:10px">${esc(c.cuerpo)}</div>
+      <label>Adjunto (único archivo)</label>
+      <div id="adj">${hayPdf?"":`<div class="pill bad">Falta el PDF ${esc(c.adjunto)}: no se puede enviar</div>`}</div></div>
+    <div class="card"><b>Informe completo${vistas.length?` · ${vistas.length} páginas`:""}</b>
+      <div class="muted">Cada página del PDF adjunto, en orden.</div><div id="res"></div></div>
+    <div class="card">
     ${visado ? `<p><span class="pill ${inf.estado==="aprobado"?"ok":""}">${inf.estado==="enviado"?"Enviado a "+esc(inf.correo)+" "+esc((inf.enviado||"").slice(0,10)):inf.estado==="aprobado"?"Enviándose…":"Visado: no enviar"}</span> ${esc(inf.nota_visado||"")}</p>`
     : `<label>Nota (opcional)</label><textarea id="nota" rows="2"></textarea>
-       <button class="btn" id="si">Visar y enviar a ${esc(inf.correo||FI)}</button><button class="btn no" id="no">No enviar</button>`}</div>`;
+       <button class="btn" id="si" ${hayPdf?"":"disabled"}>Visar y enviar a ${esc(inf.correo||FI)}</button><button class="btn no" id="no">No enviar</button>`}</div>`;
   const res = $("#res");
-  const arch = inf.archivos||[];
-  const vistas = arch.filter(n=>/^vista_\d+\.png$/.test(n)).sort();
-  // Primero el PDF del informe completo, después cada página para leerlo aquí mismo
-  (async()=>{ for(const n of [...arch.filter(n=>/^Informe_.*\.pdf$/.test(n)), ...vistas]) await verArchivo(rol,n,res); })();
-  if(!vistas.length && arch.length) arch.filter(n=>/\.(png|pdf)$/.test(n)).forEach(n=>verArchivo(rol,n,res));
+  if(hayPdf) verArchivo(rol, c.adjunto, $("#adj"));
+  // Cada página del informe, para leerlo entero aquí mismo
+  (async()=>{ for(const n of vistas) await verArchivo(rol,n,res); })();
+  if(!vistas.length && arch.length) arch.filter(n=>/\.(png|jpg)$/.test(n)).forEach(n=>verArchivo(rol,n,res));
   if(!arch.length) res.insertAdjacentHTML("beforeend",`<div class="muted">${FI}</div>`);
   if(!visado){
     const visar = async (estado) => {
@@ -196,7 +267,7 @@ async function revisarNuevos(){
 }
 async function inicio(){
   if(!token) return vistaConfig();
-  try{ await cargar(); actual ? vistaInforme(actual.rol) : vistaLista(); }
+  try{ await cargar(); await leerMant(); actual ? vistaInforme(actual.rol) : vistaLista(); }
   catch(e){ aviso("No se pudo conectar: "+e.message); vistaConfig(); }
   if("Notification" in window && Notification.permission==="default") Notification.requestPermission();
 }
