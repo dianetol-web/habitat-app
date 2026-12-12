@@ -111,6 +111,70 @@ async function cambiarMant(){
   }catch(e){ aviso("No se pudo cambiar: "+e.message); }
   vistaLista();
 }
+// Visitas, previa y publicación de la página (Diane, 12-12-2026). Todo corre en GitHub (workflows estadisticas.yml y pagina.yml).
+// Nada se publica solo: «Publicar» pide confirmación y lo presiona Diane.
+async function leerJson(ruta){
+  const f = await gh("/contents/"+ruta);
+  return f.__404 ? null : JSON.parse(b64d(f.content));
+}
+async function esperarJson(ruta, desde, ok, salida){
+  for(let i=0;i<60;i++){
+    await new Promise(r=>setTimeout(r,10000));
+    try{ const j = await leerJson(ruta); if(j && j.fecha && j.fecha>desde && (!ok||ok(j))) return j; }catch(e){}
+    if(salida && !$(salida)) return null;
+  }
+  return null;
+}
+function tarjetaPagina(){
+  return `<div class="card"><b>Página web</b>
+    <div class="muted">Visitas, previa y publicación (corre en la nube, con el PC apagado).</div>
+    <button class="btn no" id="btnStats">Ver visitas y fichas SII pedidas</button>
+    <div id="outStats" class="muted" style="margin-top:6px"></div>
+    <button class="btn no" id="btnPrevia">Ver previa de la página</button>
+    <div id="outPrevia" class="muted" style="margin-top:6px"></div>
+    <button class="btn" id="btnPubl">Publicar la página</button>
+    <div id="outPubl" class="muted" style="margin-top:6px"></div></div>`;
+}
+function pintarStats(j){
+  if(!j) return FI;
+  if(j.error) return `No se pudo leer GoatCounter: ${esc(j.error)}`;
+  const n = v => v==null ? FI : String(v);
+  return `<div class="muted">Al ${esc((j.fecha||"").slice(0,16).replace("T"," "))} UTC · GoatCounter</div>` +
+    (j.periodos||[]).map(p=>`<div class="dato"><span>${esc(p.periodo)}</span><span>${n(p.visitas)} visitas · ${n(p.fichas_sii)} fichas SII</span></div>`).join("");
+}
+function enlazarPagina(){
+  if(!$("#btnStats")) return;
+  const out = (id,h)=>{ if($(id)) $(id).innerHTML=h; };
+  leerJson("estadisticas.json").then(j=>{ if(j&&$("#outStats")) out("#outStats", pintarStats(j)); }).catch(()=>{});
+  $("#btnStats").onclick = async () => {
+    $("#btnStats").disabled = true; out("#outStats","Pidiendo los números a la nube… (1 a 2 minutos)");
+    const desde = new Date().toISOString();
+    try{
+      await gh("/actions/workflows/estadisticas.yml/dispatches",{method:"POST",body:JSON.stringify({ref:"main"})});
+      const j = await esperarJson("estadisticas.json", desde, null, "#outStats");
+      out("#outStats", j ? pintarStats(j) : "Aún no llega. Toca el botón de nuevo en unos minutos.");
+    }catch(e){ out("#outStats","No se pudo pedir: "+esc(e.message)); }
+    if($("#btnStats")) $("#btnStats").disabled = false;
+  };
+  const correr = async (accion, btn, id) => {
+    $(btn).disabled = true; out(id,"Preparando en la nube… (3 a 8 minutos)");
+    const desde = new Date().toISOString();
+    try{
+      await gh("/actions/workflows/pagina.yml/dispatches",{method:"POST",body:JSON.stringify({ref:"main",inputs:{accion}})});
+      const j = await esperarJson("pagina_estado.json", desde, x=>x.accion===accion, id);
+      if(!j) out(id,"Aún no termina. Toca el botón de nuevo en unos minutos para ver el resultado.");
+      else if(j.estado!=="ok") out(id,`<span class="pill bad">Falló</span> ${esc(j.detalle||"")} No se cambió nada en la página.`);
+      else if(accion==="previa") out(id,`<a href="${esc(j.url)}" target="_blank">Abrir la previa</a> <span class="muted">(borrador; la página en línea no cambió)</span>`);
+      else out(id,`<span class="pill ok">Publicada</span> <a href="${esc(j.url)}" target="_blank">${esc(j.url)}</a>`);
+    }catch(e){ out(id,"No se pudo pedir: "+esc(e.message)); }
+    if($(btn)) $(btn).disabled = false;
+  };
+  $("#btnPrevia").onclick = () => correr("previa","#btnPrevia","#outPrevia");
+  $("#btnPubl").onclick = () => {
+    if(!confirm("¿Publicar la página nueva en habitatinformado.cl? Se verá para todos los visitantes.")) return;
+    correr("publicar","#btnPubl","#outPubl");
+  };
+}
 const pendientes = () => datos.informes.filter(x=>x.estado==="nuevo"||x.estado==="para_visar").length;
 
 function vistaConfig(){
@@ -132,8 +196,9 @@ function vistaLista(){
       <div class="muted">${esc(x.tgr?.direccion||x.direccion||"")} ${x.cliente?"· "+esc(x.cliente):""}</div></div><span class="pill ${c}">›</span></div>`).join("")
       : `<div class="muted" style="margin:0 4px 8px">Nada pendiente.</div>`;
   }
-  $("#app").innerHTML = tarjetaMant() + h + `<button class="fab" id="nuevo" title="Agregar informe a mano">+</button>`;
+  $("#app").innerHTML = tarjetaMant() + tarjetaPagina() + h + `<button class="fab" id="nuevo" title="Agregar informe a mano">+</button>`;
   if($("#btnMant")) $("#btnMant").onclick = cambiarMant;
+  enlazarPagina();
   document.querySelectorAll(".item[data-rol]").forEach(e=>e.onclick=()=>vistaInforme(e.dataset.rol));
   $("#nuevo").onclick = vistaNuevo;
 }
@@ -155,8 +220,8 @@ function vistaNuevo(){
 // Baja el archivo tal cual (sirve también para PDF de más de 1 MB)
 async function verArchivo(rol, nombre, cont){
   const r = await fetch(`${API}/contents/resultados/${rol}/${encodeURIComponent(nombre)}`, {headers:{Authorization:"Bearer "+token, Accept:"application/vnd.github.raw"}});
-  if(!r.ok) return;
-  const tipo = nombre.endsWith(".pdf") ? "application/pdf" : nombre.endsWith(".jpg") ? "image/jpeg" : "image/png";
+  if(!r.ok) return cont.insertAdjacentHTML("beforeend",`<div class="muted">${esc(nombre)}: ${FI}</div>`);
+  const tipo = nombre.endsWith(".pdf")?"application/pdf":nombre.endsWith(".png")?"image/png":"image/jpeg";
   const url = URL.createObjectURL(new Blob([await r.arrayBuffer()],{type:tipo}));
   cont.insertAdjacentHTML("beforeend", tipo.startsWith("image/") ? `<a href="${url}" target="_blank"><img class="img" src="${url}" alt="${esc(nombre)}"></a>`
     : `<p><a href="${url}" target="_blank" download="${esc(nombre)}">Abrir ${esc(nombre)} (el archivo exacto que se adjunta)</a></p>`);
@@ -244,7 +309,6 @@ function vistaInforme(rol){
        <button class="btn" id="si" ${hayPdf?"":"disabled"}>Visar y enviar a ${esc(inf.correo||FI)}</button><button class="btn no" id="no">No enviar</button>`}</div>`;
   const res = $("#res");
   if(hayPdf) verArchivo(rol, c.adjunto, $("#adj"));
-  // Cada página del informe, para leerlo entero aquí mismo
   (async()=>{ for(const n of vistas) await verArchivo(rol,n,res); })();
   if(!vistas.length && arch.length) arch.filter(n=>/\.(png|jpg)$/.test(n)).forEach(n=>verArchivo(rol,n,res));
   if(!arch.length) res.insertAdjacentHTML("beforeend",`<div class="muted">${FI}</div>`);
@@ -286,5 +350,4 @@ $("#titulo").ondblclick = vistaConfig;
 setInterval(revisarNuevos, 60000);
 inicio();
 </script>
-</body>
-</html>
+</body></html>
