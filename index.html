@@ -237,7 +237,10 @@ function vistaInforme(rol){
       <div class="muted">Cada página del PDF adjunto, en orden.</div><div id="res"></div></div>
     <div class="card">
     ${visado ? `<p><span class="pill ${inf.estado==="aprobado"?"ok":""}">${inf.estado==="enviado"?"Enviado a "+esc(inf.correo)+" "+esc((inf.enviado||"").slice(0,10)):inf.estado==="aprobado"?"Enviándose…":"Visado: no enviar"}</span> ${esc(inf.nota_visado||"")}</p>`
-    : `<label>Nota (opcional)</label><textarea id="nota" rows="2"></textarea>
+    : `<label>Cliente</label><input id="cliV" value="${esc(inf.cliente||"")}">
+       <label>Correo del cliente</label><input id="corV" type="email" value="${esc(inf.correo||"")}">
+       <button class="btn no" id="guardarCor">Guardar cliente y correo</button>
+       <label>Nota (opcional)</label><textarea id="nota" rows="2"></textarea>
        <button class="btn" id="si" ${hayPdf?"":"disabled"}>Visar y enviar a ${esc(inf.correo||FI)}</button><button class="btn no" id="no">No enviar</button>`}</div>`;
   const res = $("#res");
   if(hayPdf) verArchivo(rol, c.adjunto, $("#adj"));
@@ -255,6 +258,12 @@ function vistaInforme(rol){
     };
     $("#si").onclick = () => { if(!/@/.test(inf.correo||"")) return aviso("Falta el correo del cliente"); visar("aprobado"); };
     $("#no").onclick = () => visar("rechazado");
+    $("#guardarCor").onclick = async () => {
+      const cor=$("#corV").value.trim(); if(cor && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cor)) return aviso("Correo mal escrito");
+      await cargar(); const i = datos.informes.find(x=>x.rol===rol);
+      i.cliente=$("#cliV").value.trim(); i.correo=cor;
+      await guardar("app: cliente y correo "+rol); aviso("Guardado"); vistaInforme(rol);
+    };
   }
 }
 async function revisarNuevos(){
