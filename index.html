@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
@@ -71,7 +71,7 @@ const archivoB64 = f => new Promise((ok,mal)=>{const r=new FileReader();r.onload
 async function cargar(){
   const f = await gh("/contents/"+DATA);
   if(f.__404){datos={informes:[]};sha=null}else{datos=JSON.parse(b64d(f.content));sha=f.sha}
-  datos.informes.forEach(x=>x.estado ||= "nuevo");
+  datos.informes.forEach(x=>{x.estado ||= "nuevo"; if(x.enviado) x.estado="enviado";}); /* 13-12-2026: si ya tiene fecha de envío, es «enviado» (evita un segundo envío) */
 }
 async function guardar(msg){
   const r = await gh("/contents/"+DATA,{method:"PUT",body:JSON.stringify({message:msg||"app: actualiza informes",content:b64e(JSON.stringify(datos,null,1)),...(sha?{sha}:{})})});
@@ -118,10 +118,10 @@ async function leerJson(ruta){
   return f.__404 ? null : JSON.parse(b64d(f.content));
 }
 async function esperarJson(ruta, desde, ok, salida){
-  for(let i=0;i<60;i++){
+  for(let i=0;i<60;i++){                       // hasta ~10 minutos
     await new Promise(r=>setTimeout(r,10000));
     try{ const j = await leerJson(ruta); if(j && j.fecha && j.fecha>desde && (!ok||ok(j))) return j; }catch(e){}
-    if(salida && !$(salida)) return null;
+    if(salida && !$(salida)) return null;      // salió de la pantalla
   }
   return null;
 }
@@ -220,8 +220,8 @@ function vistaNuevo(){
 // Baja el archivo tal cual (sirve también para PDF de más de 1 MB)
 async function verArchivo(rol, nombre, cont){
   const r = await fetch(`${API}/contents/resultados/${rol}/${encodeURIComponent(nombre)}`, {headers:{Authorization:"Bearer "+token, Accept:"application/vnd.github.raw"}});
-  if(!r.ok) return cont.insertAdjacentHTML("beforeend",`<div class="muted">${esc(nombre)}: ${FI}</div>`);
-  const tipo = nombre.endsWith(".pdf")?"application/pdf":nombre.endsWith(".png")?"image/png":"image/jpeg";
+  if(!r.ok) return;
+  const tipo = nombre.endsWith(".pdf") ? "application/pdf" : nombre.endsWith(".jpg") ? "image/jpeg" : "image/png";
   const url = URL.createObjectURL(new Blob([await r.arrayBuffer()],{type:tipo}));
   cont.insertAdjacentHTML("beforeend", tipo.startsWith("image/") ? `<a href="${url}" target="_blank"><img class="img" src="${url}" alt="${esc(nombre)}"></a>`
     : `<p><a href="${url}" target="_blank" download="${esc(nombre)}">Abrir ${esc(nombre)} (el archivo exacto que se adjunta)</a></p>`);
@@ -309,6 +309,7 @@ function vistaInforme(rol){
        <button class="btn" id="si" ${hayPdf?"":"disabled"}>Visar y enviar a ${esc(inf.correo||FI)}</button><button class="btn no" id="no">No enviar</button>`}</div>`;
   const res = $("#res");
   if(hayPdf) verArchivo(rol, c.adjunto, $("#adj"));
+  // Cada página del informe, para leerlo entero aquí mismo
   (async()=>{ for(const n of vistas) await verArchivo(rol,n,res); })();
   if(!vistas.length && arch.length) arch.filter(n=>/\.(png|jpg)$/.test(n)).forEach(n=>verArchivo(rol,n,res));
   if(!arch.length) res.insertAdjacentHTML("beforeend",`<div class="muted">${FI}</div>`);
@@ -350,4 +351,6 @@ $("#titulo").ondblclick = vistaConfig;
 setInterval(revisarNuevos, 60000);
 inicio();
 </script>
-</body></html>
+</body>
+</html>
+
