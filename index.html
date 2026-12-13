@@ -45,9 +45,9 @@ a{color:var(--blue)}
 const REPO = "dianetol-web/habitat-minvu", WF = "minvu.yml", WF_BASES = "informe_bases.yml", DATA = "informes.json";
 const API = "https://api.github.com/repos/" + REPO;
 const GRUPOS = [
+  ["para_visar","Para visar","bad"],
   ["nuevo","Falta certificado de contribuciones","bad"],
   ["en_proceso","En proceso","warn"],
-  ["para_visar","Para visar","bad"],
   ["aprobado","Enviándose al cliente","ok"],
   ["enviado","Enviados al cliente","ok"],
   ["rechazado","Visados: no enviar",""],
@@ -187,8 +187,9 @@ function vistaConfig(){
 function vistaLista(){
   actual=null; $("#titulo").textContent="Informes Hábitat"; $("#btnVolver").hidden=true;
   document.title = pendientes() ? `(${pendientes()}) Informes Hábitat` : "Informes Hábitat";
-  let h = "";
+  let h = "", h2 = "";
   for(const [k,t,c] of GRUPOS){
+    if(k==="aprobado") { h += "@@CARDS@@"; }
     const l = datos.informes.filter(x=>x.estado===k).sort((a,b)=>(b.creado||"").localeCompare(a.creado||""));
     if(!l.length && k!=="nuevo" && k!=="para_visar") continue;
     h += `<h2>${t}${l.length&&c==="bad"?`<span class="n">${l.length}</span>`:""}</h2>`;
@@ -196,7 +197,7 @@ function vistaLista(){
       <div class="muted">${esc(x.tgr?.direccion||x.direccion||"")} ${x.cliente?"· "+esc(x.cliente):""}</div></div><span class="pill ${c}">›</span></div>`).join("")
       : `<div class="muted" style="margin:0 4px 8px">Nada pendiente.</div>`;
   }
-  $("#app").innerHTML = tarjetaMant() + tarjetaPagina() + h + `<button class="fab" id="nuevo" title="Agregar informe a mano">+</button>`;
+  $("#app").innerHTML = (h.includes("@@CARDS@@") ? h.replace("@@CARDS@@", tarjetaMant() + tarjetaPagina()) : tarjetaMant() + tarjetaPagina() + h) + `<button class="fab" id="nuevo" title="Agregar informe a mano">+</button>`;
   if($("#btnMant")) $("#btnMant").onclick = cambiarMant;
   enlazarPagina();
   document.querySelectorAll(".item[data-rol]").forEach(e=>e.onclick=()=>vistaInforme(e.dataset.rol));
@@ -353,4 +354,5 @@ inicio();
 </script>
 </body>
 </html>
+
 
