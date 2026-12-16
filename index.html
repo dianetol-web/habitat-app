@@ -234,19 +234,29 @@ async function verArchivo(rol, nombre, cont){
 // al cliente le llega el mismo texto con encabezado y firma de la marca. «inf.pdf» lo deja asesoria_web.yml.
 const PLAN_ASESORIA = "Asesoría Integral 1+2+3";
 const sinTildes = s => String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase().replace(/\s+/g," ").trim();
+// 16-12-2026: las 4 opciones de asesoría (mismos nombres y reglas que codigoAsesoria() de Codigo.gs).
+const NOMBRE_ASESORIA = {"1":"Asesoría 1 - Entorno","2":"Asesoría 2 - Antecedentes","3":"Asesoría 3 - Mercado","123":"Asesoría 1+2+3"};
+function codigoAsesoria(inf){
+  const a = String(inf.asesoria||"").replace(/[\s+]/g,"");
+  if(NOMBRE_ASESORIA[a]) return a;
+  const p = sinTildes(inf.plan);
+  if(p === sinTildes(PLAN_ASESORIA)) return "123";
+  for(const k of ["1","2","3"]) if(p === sinTildes(NOMBRE_ASESORIA[k])) return k;
+  return "";
+}
 const COMUNAS = {"puerto montt":"Puerto Montt","puerto varas":"Puerto Varas","valparaiso":"Valparaíso"};
 function correoQueSale(inf){
   const nombre = (inf.cliente||"").trim().slice(0,60);
-  const asesoria = sinTildes(inf.plan) === sinTildes(PLAN_ASESORIA);
+  const cod = codigoAsesoria(inf), asesoria = cod !== "";
   const comuna = COMUNAS[sinTildes(inf.comuna)] || "";
-  const producto = asesoria ? PLAN_ASESORIA : "informe Hábitat Informado";
+  const producto = asesoria ? (cod === "123" ? PLAN_ASESORIA : NOMBRE_ASESORIA[cod]) : "informe Hábitat Informado";
   const donde = "rol " + inf.rol + (comuna ? ", " + comuna : "");
   return {
     de: "Hábitat Informado <contacto@habitatinformado.cl>",
     para: inf.correo || FI,
     asunto: "Tu " + producto + " – " + donde,
     cuerpo: "Hola" + (nombre ? " " + nombre : "") + ":\n\nAdjuntamos tu " + producto + " del " + donde + ", en PDF.\n\n" +
-      (asesoria ? "- Incluye los tres ítems: Mercado, Entorno y Antecedentes.\n" : "") +
+      (cod === "123" ? "- Incluye los tres ítems: Mercado, Entorno y Antecedentes.\n" : "") +
       "- Es información referencial y no reemplaza una tasación.\n- Dudas o consultas: responde este correo.\n\n" +
       "Gracias por tu pedido.\n\nHábitat Informado\ncontacto@habitatinformado.cl\nwww.habitatinformado.cl",
     adjunto: inf.pdf || ("Informe_" + inf.rol + ".pdf")
@@ -306,7 +316,7 @@ function vistaInforme(rol){
     $("#reintentar").onclick = async () => {
       $("#reintentar").disabled = true; $("#reintentar").textContent = "Pidiendo al servidor…";
       try{
-        await gh(`/actions/workflows/asesoria_web.yml/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol,comuna:inf.comuna||""}})});
+        await gh(`/actions/workflows/asesoria_web.yml/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol,comuna:inf.comuna||"",asesoria:codigoAsesoria(inf)||"123"}})});
         aviso("Pedido al servidor. Toca ↻ en unos minutos."); vistaLista();
       }catch(e){ aviso("No se pudo pedir: "+e.message); $("#reintentar").disabled=false; $("#reintentar").textContent="Generar de nuevo en el servidor"; }
     };
