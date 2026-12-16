@@ -40,6 +40,10 @@ a{color:var(--blue)}
 @keyframes lat{50%{opacity:.45}}
 #visar .fila{text-align:left;border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:10px}
 .btn.chico{padding:9px;font-size:14px;margin-top:8px}
+.item[data-rol]{touch-action:pan-y;user-select:none;-webkit-user-select:none;position:relative}
+.item.suelta{transition:transform .18s ease,opacity .18s ease}
+h2.plegable{cursor:pointer;user-select:none}
+#msg button{background:rgba(255,255,255,.2);border:0;color:#fff;border-radius:8px;padding:6px 12px;font-size:14px;margin-left:10px;font-weight:600}
 .fab{position:fixed;right:18px;bottom:22px;width:56px;height:56px;border-radius:50%;border:0;background:var(--teal);color:#fff;font-size:30px;box-shadow:0 6px 18px rgba(11,59,79,.3)}
 </style>
 </head>
@@ -69,6 +73,11 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const FI = "Falta Información.";
 function aviso(t){const m=$("#msg");m.textContent=t;m.style.display="block";clearTimeout(aviso.t);aviso.t=setTimeout(()=>m.style.display="none",3500)}
+function avisoDeshacer(t, fn){   /* aviso con botón «Deshacer» (6 s) */
+  const m=$("#msg"); m.textContent=t+" "; const b=document.createElement("button"); b.textContent="Deshacer"; b.id="btnDeshacer";
+  b.onclick=()=>{ m.style.display="none"; clearTimeout(aviso.t); fn(); };
+  m.appendChild(b); m.style.display="block"; clearTimeout(aviso.t); aviso.t=setTimeout(()=>m.style.display="none",6000);
+}
 async function gh(path, opt={}){
   const r = await fetch(API+path, {...opt, headers:{Authorization:"Bearer "+token, Accept:"application/vnd.github+json", ...(opt.body?{"Content-Type":"application/json"}:{})}});
   if(r.status===404) return {__404:true};
@@ -206,8 +215,8 @@ function enlazarPagina(){
     correr("publicar","#btnPubl","#outPubl");
   };
 }
-const pendientes = () => datos.informes.filter(x=>["nuevo","para_visar"].includes(grupoDe(x))).length;
-const porVisar = () => datos.informes.filter(x=>grupoDe(x)==="para_visar");
+const pendientes = () => datos.informes.filter(x=>!x.archivado && ["nuevo","para_visar"].includes(grupoDe(x))).length;
+const porVisar = () => datos.informes.filter(x=>!x.archivado && grupoDe(x)==="para_visar");
 function titulo(){ const n = porVisar().length, p = pendientes(); document.title = n ? `(${n}) VISAR` : p ? `(${p}) Informes Hábitat` : "Informes Hábitat"; }
 
 // ---- Aviso «VISAR» con sonido (16-12-2026) ----
@@ -290,20 +299,85 @@ function vistaLista(){
   let h = "";
   for(const [k,t,c,et] of GRUPOS){
     if(k==="aprobado") { h += "@@CARDS@@"; }
-    const l = datos.informes.filter(x=>grupoDe(x)===k).sort((a,b)=>(b.creado||"").localeCompare(a.creado||""));
+    const l = datos.informes.filter(x=>!x.archivado && grupoDe(x)===k).sort((a,b)=>(b.creado||"").localeCompare(a.creado||""));
     if(!l.length && k!=="para_visar") continue;
     h += `<h2>${t}${l.length&&c==="bad"?`<span class="n">${l.length}</span>`:""}</h2>`;
-    h += l.length ? l.map(x=>`<div class="card item" data-rol="${esc(x.rol)}" data-c="${esc(x.creado||"")}"><div><b>Rol ${esc(x.rol)}</b>
-      <div class="muted">${esc(x.tgr?.direccion||x.direccion||"")} ${x.cliente?"· "+esc(x.cliente):""}</div>
-      ${nombreAse(x)?`<div class="muted"><b>${esc(nombreAse(x))}</b>${x.total?" · "+esc(x.total):""}</div>`:""}</div><span class="pill ${c}">${et}</span></div>`).join("")
+    h += l.length ? l.map(x=>tarjetaPedido(x,c,et)).join("")
       : `<div class="muted" style="margin:0 4px 8px">Nada pendiente.</div>`;
+  }
+  const arc = datos.informes.filter(x=>x.archivado).sort((a,b)=>(b.archivado||"").localeCompare(a.archivado||""));
+  if(arc.length){
+    h += `<h2 class="plegable" id="hArch">${verArch?"▾":"▸"} Archivados (${arc.length})</h2><div id="listaArch" ${verArch?"":"hidden"}>` +
+      arc.map(x=>{ const g = GRUPOS.find(y=>y[0]===grupoDe(x)) || ["","","",x.estado||""]; return tarjetaPedido(x,g[2],g[3]); }).join("") + `</div>`;
   }
   $("#app").innerHTML = tarjetaAvisos() + (h.includes("@@CARDS@@") ? h.replace("@@CARDS@@", tarjetaMant() + tarjetaPagina()) : tarjetaMant() + tarjetaPagina() + h) + `<button class="fab" id="nuevo" title="Agregar informe a mano">+</button>`;
   $("#btnAvisos").onclick = activarAvisos; estadoAvisos();
   if($("#btnMant")) $("#btnMant").onclick = cambiarMant;
   enlazarPagina();
-  document.querySelectorAll(".item[data-rol]").forEach(e=>e.onclick=()=>vistaInforme(e.dataset.rol, e.dataset.c));
+  document.querySelectorAll(".item[data-rol]").forEach(e=>{
+    e.onclick=()=>{ if(Date.now()-ultimoDeslizo<400) return; vistaInforme(e.dataset.rol, e.dataset.c); };
+    e.onpointerdown=ev=>iniciarDeslizo(ev,e);
+  });
+  if($("#hArch")) $("#hArch").onclick=()=>{ verArch=!verArch; $("#listaArch").hidden=!verArch; $("#hArch").textContent=(verArch?"▾":"▸")+" Archivados ("+datos.informes.filter(x=>x.archivado).length+")"; };
   $("#nuevo").onclick = vistaNuevo;
+}
+const tarjetaPedido = (x,c,et) => `<div class="card item" data-rol="${esc(x.rol)}" data-c="${esc(x.creado||"")}" data-arch="${x.archivado?1:0}"><div><b>Rol ${esc(x.rol)}</b>
+      <div class="muted">${esc(x.tgr?.direccion||x.direccion||"")} ${x.cliente?"· "+esc(x.cliente):""}</div>
+      ${nombreAse(x)?`<div class="muted"><b>${esc(nombreAse(x))}</b>${x.total?" · "+esc(x.total):""}</div>`:""}</div><span class="pill ${c}">${et}</span></div>`;
+
+// ---- Archivar deslizando (16-12-2026) ----
+// Derecha = archivar; en «Archivados», izquierda = desarchivar. Solo se agrega el campo «archivado» (fecha ISO): el estado y lo demás no se tocan.
+let verArch = false, ultimoDeslizo = 0, escribiendo = false;
+async function marcarArchivo(rol, cre, archivar){
+  await cargar(); const i = buscar(rol, cre);
+  if(!i) throw new Error("no se encontró el pedido");
+  if(archivar){ if(i.archivado) return false; i.archivado = new Date().toISOString(); }
+  else{ if(!i.archivado) return false; delete i.archivado; }
+  await guardar("app: "+(archivar?"archivado ":"desarchivado ")+rol);
+  return true;
+}
+async function archivarPedido(rol, cre, archivar){
+  escribiendo = true;
+  try{
+    const hizo = await marcarArchivo(rol, cre, archivar);
+    vistaLista();
+    if(hizo) avisoDeshacer(archivar?"Archivado":"Desarchivado", async()=>{
+      try{ await marcarArchivo(rol, cre, !archivar); aviso(archivar?"Vuelve a su lugar":"Archivado de nuevo"); }
+      catch(e){ aviso("No se pudo deshacer: "+e.message); }
+      if(!actual) vistaLista();
+    });
+    return true;
+  }catch(e){ aviso("No se pudo "+(archivar?"archivar":"desarchivar")+": "+e.message); return false; }
+  finally{ escribiendo = false; }
+}
+function iniciarDeslizo(ev, el){
+  if(escribiendo || (ev.pointerType==="mouse" && ev.button!==0)) return;
+  const x0 = ev.clientX, y0 = ev.clientY, arch = el.dataset.arch==="1", ancho = el.offsetWidth;
+  let modo = "", dx = 0;
+  const mover = e => {
+    dx = e.clientX - x0; const dy = e.clientY - y0;
+    if(!modo){
+      if(Math.abs(dx)>10 && Math.abs(dx)>Math.abs(dy)*1.5){ modo="h"; try{ el.setPointerCapture(ev.pointerId); }catch(_){} }
+      else if(Math.abs(dy)>10){ modo="v"; }
+    }
+    if(modo!=="h") return;
+    const d = arch ? Math.min(0,dx) : Math.max(0,dx);
+    el.style.transform = `translateX(${d}px)`; el.style.opacity = String(1 - Math.min(.5, Math.abs(d)/ancho*.6));
+  };
+  const fin = async (e, cancelado) => {
+    el.removeEventListener("pointermove",mover); el.removeEventListener("pointerup",soltar); el.removeEventListener("pointercancel",cancelar);
+    if(modo!=="h") return;
+    ultimoDeslizo = Date.now();
+    const d = arch ? -dx : dx;
+    el.classList.add("suelta");
+    if(!cancelado && d >= ancho*0.35){
+      el.style.transform = `translateX(${arch?-ancho:ancho}px)`; el.style.opacity = "0";
+      const ok = await archivarPedido(el.dataset.rol, el.dataset.c, !arch);
+      if(!ok && el.isConnected){ el.style.transform=""; el.style.opacity=""; }
+    }else{ el.style.transform=""; el.style.opacity=""; }
+  };
+  const soltar = e => fin(e,false), cancelar = e => fin(e,true);
+  el.addEventListener("pointermove",mover); el.addEventListener("pointerup",soltar); el.addEventListener("pointercancel",cancelar);
 }
 function vistaNuevo(){
   $("#titulo").textContent="Agregar informe"; $("#btnVolver").hidden=false;
@@ -363,7 +437,19 @@ function correoQueSale(inf){
     adjunto: inf.pdf || ("Informe_" + inf.rol + ".pdf")
   };
 }
-function vistaInforme(rol, cre){
+function vistaInforme(rol, cre){   /* si el pedido está archivado, agrega arriba el botón «Desarchivar» */
+  vistaInformeBase(rol, cre);
+  const inf = actual;
+  if(inf && inf.archivado){
+    $("#app").insertAdjacentHTML("afterbegin", `<div class="card"><p><span class="pill">Archivado</span> <span class="muted">${esc(inf.archivado.slice(0,10))}</span></p><button class="btn" id="desarch">Desarchivar</button></div>`);
+    $("#desarch").onclick = async () => {
+      $("#desarch").disabled = true;
+      try{ await marcarArchivo(inf.rol, inf.creado, false); aviso("Desarchivado"); vistaLista(); }
+      catch(e){ aviso("No se pudo desarchivar: "+e.message); $("#desarch").disabled = false; }
+    };
+  }
+}
+function vistaInformeBase(rol, cre){
   const inf = buscar(rol, cre); if(!inf) return vistaLista(); actual=inf; cre = inf.creado; grupoActual = grupoDe(inf);
   $("#titulo").textContent="Rol "+rol; $("#btnVolver").hidden=false;
   const modelo = nombreAse(inf);
@@ -471,6 +557,7 @@ function vistaInforme(rol, cre){
       si.disabled = true; no.disabled = true; si.textContent = "Enviando…";
       try{
         await cargar(); const i = buscar(rol,cre);
+        if(i && i.archivado){ aviso("Está archivado. Desarchívalo para visar."); enviando.delete(clave); return vistaInforme(rol,cre); }
         if(!i || grupoDe(i)!=="para_visar"){ aviso("Este informe ya no está para visar (ya se visó)."); enviando.delete(clave); return vistaLista(); }
         i.estado=estado; i.nota_visado=$("#nota").value.trim(); i.visado=new Date().toISOString();
         await guardar("app: visado "+estado+" "+rol);
@@ -500,7 +587,7 @@ function vistaInforme(rol, cre){
 }
 let revisando = false;
 async function revisarNuevos(){
-  if(!token || revisando || enviando.size) return;
+  if(!token || revisando || enviando.size || escribiendo) return;
   revisando = true;
   try{
     if(!(await cargar(true))) return;          // 304: nada cambió
