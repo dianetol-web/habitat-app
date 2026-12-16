@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
@@ -48,6 +48,7 @@ const GRUPOS = [
   ["para_visar","Para visar","bad"],
   ["nuevo","Falta certificado de contribuciones","bad"],
   ["en_proceso","En proceso","warn"],
+  ["error","Con error: no se generó","bad"], /* 15-12-2026: Asesoría Integral 1+2+3 que falló en el servidor */
   ["aprobado","Enviándose al cliente","ok"],
   ["enviado","Enviados al cliente","ok"],
   ["rechazado","Visados: no enviar",""],
@@ -229,15 +230,26 @@ async function verArchivo(rol, nombre, cont){
 }
 // Correo que sale al presionar «Visar y enviar». Copia EXACTA de enviar() en DRIVE\Codigo.gs (Apps Script):
 // si se cambia allá, cambiarlo aquí también.
+// 15-12-2026: correo formal de empresa (Hábitat Informado, contacto@habitatinformado.cl). Aquí se ve el texto;
+// al cliente le llega el mismo texto con encabezado y firma de la marca. «inf.pdf» lo deja asesoria_web.yml.
+const PLAN_ASESORIA = "Asesoría Integral 1+2+3";
+const sinTildes = s => String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase().replace(/\s+/g," ").trim();
+const COMUNAS = {"puerto montt":"Puerto Montt","puerto varas":"Puerto Varas","valparaiso":"Valparaíso"};
 function correoQueSale(inf){
-  const nombre = (inf.cliente||"").trim();
+  const nombre = (inf.cliente||"").trim().slice(0,60);
+  const asesoria = sinTildes(inf.plan) === sinTildes(PLAN_ASESORIA);
+  const comuna = COMUNAS[sinTildes(inf.comuna)] || "";
+  const producto = asesoria ? PLAN_ASESORIA : "informe Hábitat Informado";
+  const donde = "rol " + inf.rol + (comuna ? ", " + comuna : "");
   return {
-    de: "Hábitat Inmobiliario (tu Gmail)",
+    de: "Hábitat Informado <contacto@habitatinformado.cl>",
     para: inf.correo || FI,
-    asunto: "Tu informe Hábitat Inmobiliario – rol " + inf.rol,
-    cuerpo: "Hola" + (nombre ? " " + nombre : "") + ",\n\nAdjuntamos tu informe del rol " + inf.rol + ".\n" +
-      "- Es referencial y no reemplaza una tasación.\n- Dudas: responde este correo.\n\nHábitat Inmobiliario",
-    adjunto: "Informe_" + inf.rol + ".pdf"
+    asunto: "Tu " + producto + " – " + donde,
+    cuerpo: "Hola" + (nombre ? " " + nombre : "") + ":\n\nAdjuntamos tu " + producto + " del " + donde + ", en PDF.\n\n" +
+      (asesoria ? "- Incluye los tres ítems: Mercado, Entorno y Antecedentes.\n" : "") +
+      "- Es información referencial y no reemplaza una tasación.\n- Dudas o consultas: responde este correo.\n\n" +
+      "Gracias por tu pedido.\n\nHábitat Informado\ncontacto@habitatinformado.cl\nwww.habitatinformado.cl",
+    adjunto: inf.pdf || ("Informe_" + inf.rol + ".pdf")
   };
 }
 function vistaInforme(rol){
@@ -285,8 +297,23 @@ function vistaInforme(rol){
     $("#app").innerHTML = `<div class="card">${cab}<p>Procesando en la nube (unos minutos). Toca ↻ para revisar.</p></div>`;
     return;
   }
+  if(inf.estado==="error"){ /* 15-12-2026: la Asesoría Integral 1+2+3 no se generó; no hay nada para visar ni enviar */
+    $("#app").innerHTML = `<div class="card">${cab}<p><span class="pill bad">No se generó</span></p>
+      <div class="dato"><span>Informe</span><span>${esc(inf.plan||FI)}</span></div><div class="dato"><span>Comuna</span><span>${esc(inf.comuna||FI)}</span></div>
+      <div class="dato"><span>Motivo</span><span>${esc(inf.error||FI)}</span></div>
+      <button class="btn" id="reintentar">Generar de nuevo en el servidor</button>
+      <div class="muted" style="margin-top:8px">No se envía nada: si sale bien, queda «Para visar».</div></div>`;
+    $("#reintentar").onclick = async () => {
+      $("#reintentar").disabled = true; $("#reintentar").textContent = "Pidiendo al servidor…";
+      try{
+        await gh(`/actions/workflows/asesoria_web.yml/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol,comuna:inf.comuna||""}})});
+        aviso("Pedido al servidor. Toca ↻ en unos minutos."); vistaLista();
+      }catch(e){ aviso("No se pudo pedir: "+e.message); $("#reintentar").disabled=false; $("#reintentar").textContent="Generar de nuevo en el servidor"; }
+    };
+    return;
+  }
   const t = inf.tgr || {};
-  const datosHtml = [["Informe",inf.plan],["Para",inf.para],["Propietario",t.propietario],["Dirección",t.direccion],["Comuna",t.comuna],["Rol TGR",t.rol_tgr],["Deuda contribuciones (CLP)",t.deuda_total_clp]]
+  const datosHtml = [["Informe",inf.plan],["Para",inf.para],["Propietario",t.propietario],["Dirección",t.direccion||inf.direccion],["Comuna",t.comuna||inf.comuna],["Rol TGR",t.rol_tgr],["Deuda contribuciones (CLP)",t.deuda_total_clp]]
     .map(([a,b])=>`<div class="dato"><span>${a}</span><span>${esc(b||FI)}</span></div>`).join("");
   const visado = ["aprobado","rechazado","enviado"].includes(inf.estado);
   const arch = inf.archivos||[];
@@ -303,7 +330,7 @@ function vistaInforme(rol){
       <div class="muted">Cada página del PDF adjunto, en orden.</div><div id="res"></div></div>
     <div class="card">
     ${visado ? `<p><span class="pill ${inf.estado==="aprobado"?"ok":""}">${inf.estado==="enviado"?"Enviado a "+esc(inf.correo)+" "+esc((inf.enviado||"").slice(0,10)):inf.estado==="aprobado"?"Enviándose…":"Visado: no enviar"}</span> ${esc(inf.nota_visado||"")}</p>`
-    : `<label>Cliente</label><input id="cliV" value="${esc(inf.cliente||"")}">
+    : `${inf.envio_error?`<p><span class="pill bad">El correo NO salió</span> ${esc(inf.envio_error)}</p>`:""}<label>Cliente</label><input id="cliV" value="${esc(inf.cliente||"")}">
        <label>Correo del cliente</label><input id="corV" type="email" value="${esc(inf.correo||"")}">
        <button class="btn no" id="guardarCor">Guardar cliente y correo</button>
        <label>Nota (opcional)</label><textarea id="nota" rows="2"></textarea>
@@ -354,5 +381,3 @@ inicio();
 </script>
 </body>
 </html>
-
-
