@@ -34,6 +34,12 @@ input,textarea{width:100%;padding:10px;border:1px solid var(--line);border-radiu
 .img{width:100%;border:1px solid var(--line);border-radius:10px;margin-top:8px}
 a{color:var(--blue)}
 #msg{position:fixed;bottom:16px;left:16px;right:16px;background:var(--navy);color:#fff;padding:12px;border-radius:12px;display:none;text-align:center;z-index:9}
+#visar{position:fixed;inset:0;background:rgba(11,59,79,.92);z-index:20;display:none;align-items:center;justify-content:center;padding:16px}
+#visar .caja{background:#fff;border-radius:18px;padding:22px 18px;max-width:420px;width:100%;text-align:center;max-height:90vh;overflow:auto}
+#visar .grande{font-size:44px;font-weight:800;letter-spacing:.08em;color:var(--bad);animation:lat 1s infinite}
+@keyframes lat{50%{opacity:.45}}
+#visar .fila{text-align:left;border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:10px}
+.btn.chico{padding:9px;font-size:14px;margin-top:8px}
 .fab{position:fixed;right:18px;bottom:22px;width:56px;height:56px;border-radius:50%;border:0;background:var(--teal);color:#fff;font-size:30px;box-shadow:0 6px 18px rgba(11,59,79,.3)}
 </style>
 </head>
@@ -41,19 +47,23 @@ a{color:var(--blue)}
 <header><h1 id="titulo">Informes Hábitat</h1><button id="btnVolver" hidden>‹ Volver</button><button id="btnRec">↻</button></header>
 <main id="app"></main>
 <div id="msg"></div>
+<div id="visar" role="alertdialog" aria-live="assertive"></div>
 <script>
 const REPO = "dianetol-web/habitat-minvu", WF = "minvu.yml", WF_BASES = "informe_bases.yml", DATA = "informes.json";
 const API = "https://api.github.com/repos/" + REPO;
+/* 16-12-2026: grupos = estado que ve Diane. «nuevo» queda solo para el flujo antiguo (pedido sin campo asesoria);
+   un pedido de asesoría «nuevo» o «en_proceso» se ve «Generándose»; «error» se ve como error aunque el pedido siga como «nuevo». */
 const GRUPOS = [
-  ["para_visar","Para visar","bad"],
-  ["nuevo","Falta certificado de contribuciones","bad"],
-  ["en_proceso","En proceso","warn"],
-  ["error","Con error: no se generó","bad"], /* 15-12-2026: Asesoría Integral 1+2+3 que falló en el servidor */
-  ["aprobado","Enviándose al cliente","ok"],
-  ["enviado","Enviados al cliente","ok"],
-  ["rechazado","Visados: no enviar",""],
+  ["para_visar","VISAR: para visar","bad","VISAR"],
+  ["error","Con error: no se generó","bad","Error"], /* 15-12-2026: asesoría que falló en el servidor */
+  ["generando","Generándose en el servidor","warn","Generándose"],
+  ["nuevo","Falta certificado de contribuciones (flujo antiguo)","bad","Nuevo"],
+  ["aprobado","Enviándose al cliente","ok","Enviándose"],
+  ["enviado","Enviados al cliente","ok","Enviado"],
+  ["rechazado","Visados: no enviar","","No enviar"],
 ];
-let token = localStorage.getItem("gh_token") || "", datos = {informes:[]}, sha = null, actual = null;
+let token = localStorage.getItem("gh_token") || "", datos = {informes:[]}, sha = null, etag = null, actual = null, grupoActual = "";
+const enviando = new Set();   /* roles con un visado en curso: evita el doble toque */
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -69,11 +79,31 @@ const b64e = s => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
 const b64d = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g,"")), c=>c.charCodeAt(0)));
 const archivoB64 = f => new Promise((ok,mal)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(",")[1]);r.onerror=mal;r.readAsDataURL(f)});
 
-async function cargar(){
-  const f = await gh("/contents/"+DATA);
-  if(f.__404){datos={informes:[]};sha=null}else{datos=JSON.parse(b64d(f.content));sha=f.sha}
+/* Lee informes.json. Con cond=true manda If-None-Match: si no cambió, GitHub contesta 304 (no gasta el límite de la API) y devuelve false. */
+async function cargar(cond){
+  const h = {Authorization:"Bearer "+token, Accept:"application/vnd.github+json", ...(cond&&etag?{"If-None-Match":etag}:{})};
+  const r = await fetch(API+"/contents/"+DATA, {headers:h, cache:"no-store"});
+  if(r.status===304) return false;
+  if(r.status===404){datos={informes:[]};sha=null;etag=null}
+  else{
+    if(!r.ok) throw new Error("GitHub " + r.status);
+    const f = await r.json(); datos=JSON.parse(b64d(f.content)); sha=f.sha; etag=r.headers.get("ETag");
+  }
   datos.informes.forEach(x=>{x.estado ||= "nuevo"; if(x.enviado) x.estado="enviado";}); /* 13-12-2026: si ya tiene fecha de envío, es «enviado» (evita un segundo envío) */
+  return true;
 }
+/* Pedido por rol: el de la fecha «creado» si se indica; si no, el más nuevo que siga abierto (igual que el servidor). */
+function buscar(rol, cre){
+  const l = datos.informes.filter(x=>x.rol===rol);
+  return (cre && l.find(x=>x.creado===cre)) || [...l].reverse().find(x=>!["enviado","rechazado"].includes(x.estado)) || l[l.length-1];
+}
+function grupoDe(x){
+  const ase = codigoAsesoria(x) !== "";
+  if(x.estado==="error" || (x.estado==="nuevo" && x.error)) return "error";
+  if(x.estado==="en_proceso" || (x.estado==="nuevo" && ase)) return "generando";
+  return x.estado;
+}
+const nombreAse = x => { const c = codigoAsesoria(x); return c ? NOMBRE_ASESORIA[c] : ""; };
 async function guardar(msg){
   const r = await gh("/contents/"+DATA,{method:"PUT",body:JSON.stringify({message:msg||"app: actualiza informes",content:b64e(JSON.stringify(datos,null,1)),...(sha?{sha}:{})})});
   sha = r.content.sha;
@@ -176,7 +206,76 @@ function enlazarPagina(){
     correr("publicar","#btnPubl","#outPubl");
   };
 }
-const pendientes = () => datos.informes.filter(x=>x.estado==="nuevo"||x.estado==="para_visar").length;
+const pendientes = () => datos.informes.filter(x=>["nuevo","para_visar"].includes(grupoDe(x))).length;
+const porVisar = () => datos.informes.filter(x=>grupoDe(x)==="para_visar");
+function titulo(){ const n = porVisar().length, p = pendientes(); document.title = n ? `(${n}) VISAR` : p ? `(${p}) Informes Hábitat` : "Informes Hábitat"; }
+
+// ---- Aviso «VISAR» con sonido (16-12-2026) ----
+// La app consulta informes.json cada 45 s (con ETag: si no cambió, GitHub contesta 304 y no cuenta contra el límite).
+// Solo avisa con la app abierta (o la pestaña en segundo plano); cerrada del todo no puede sonar: eso pide un servicio de push aparte.
+let audio = null;
+const avisados = () => { try{ return JSON.parse(localStorage.getItem("avisados")||"[]"); }catch(e){ return []; } };
+const claveAviso = x => x.rol + "|" + (x.generado || x.creado || "");
+function prepararAudio(){
+  try{
+    audio = audio || new (window.AudioContext||window.webkitAudioContext)();
+    if(audio.state==="suspended") audio.resume();
+  }catch(e){ audio = null; }
+  return audio;
+}
+function sonar(){   // tilín corto: 3 notas de campanita (sol, si, mi agudo), sin archivo externo
+  const a = prepararAudio(); if(!a) return;
+  const tocar = () => {
+    [[784,0],[988,.17],[1319,.34]].forEach(([f,t])=>{
+      const t0 = a.currentTime + t + .02;
+      [[f,.22,"sine"],[f*2,.05,"triangle"]].forEach(([fr,v,tipo])=>{
+        const o = a.createOscillator(), g = a.createGain();
+        o.type = tipo; o.frequency.value = fr;
+        g.gain.setValueAtTime(0.0001,t0); g.gain.exponentialRampToValueAtTime(v,t0+.015); g.gain.exponentialRampToValueAtTime(0.0001,t0+.9);
+        o.connect(g); g.connect(a.destination); o.start(t0); o.stop(t0+.95);
+      });
+    });
+    sonar.veces = (sonar.veces||0) + 1;
+  };
+  a.state==="running" ? tocar() : a.resume().then(tocar).catch(()=>{});
+}
+function estadoAvisos(){
+  const el = $("#estAvisos"); if(!el) return;
+  const sonido = localStorage.getItem("avisos_on")==="1";
+  const notif = !("Notification" in window) ? "este navegador no tiene avisos del sistema" : Notification.permission==="granted" ? "avisos del sistema activados" : Notification.permission==="denied" ? "avisos del sistema bloqueados en el navegador" : "avisos del sistema sin activar";
+  el.textContent = (sonido ? "Sonido activado" : "Sonido sin activar") + " · " + notif + ". Solo suena con la app abierta.";
+}
+function tarjetaAvisos(){
+  return `<div class="card"><b>Avisos de VISAR</b>
+    <div class="muted" id="estAvisos"></div>
+    <button class="btn no chico" id="btnAvisos">Activar avisos y probar sonido</button></div>`;
+}
+async function activarAvisos(){
+  localStorage.setItem("avisos_on","1"); sonar(); estadoAvisos();
+  if("Notification" in window && Notification.permission==="default"){ try{ await Notification.requestPermission(); }catch(e){} }
+  estadoAvisos(); aviso("Avisos activados. Si no escuchaste el tilín, sube el volumen del teléfono.");
+}
+function cerrarVisar(){ $("#visar").style.display="none"; $("#visar").innerHTML=""; }
+function mostrarVisar(lista){
+  const v = $("#visar");
+  v.innerHTML = `<div class="caja"><div class="grande">VISAR</div>` + lista.map(x=>`<div class="fila"><b>Rol ${esc(x.rol)}</b>
+      <div class="muted">${esc(nombreAse(x)||x.plan||"")}${x.total?" · "+esc(x.total):""}</div>
+      <button class="btn chico" data-ver="${esc(x.rol)}" data-c="${esc(x.creado||"")}">Revisar y visar</button></div>`).join("") +
+    `<button class="btn no chico" id="cerrarV">Cerrar</button></div>`;
+  v.style.display = "flex";
+  v.querySelectorAll("[data-ver]").forEach(b=>b.onclick=()=>{ cerrarVisar(); vistaInforme(b.dataset.ver, b.dataset.c); });
+  $("#cerrarV").onclick = cerrarVisar;
+}
+function avisarVisar(){
+  const ya = avisados(), nuevos = porVisar().filter(x=>!ya.includes(claveAviso(x)));
+  titulo();
+  if(!nuevos.length) return;
+  localStorage.setItem("avisados", JSON.stringify([...ya, ...nuevos.map(claveAviso)].slice(-200)));
+  mostrarVisar(nuevos); sonar();
+  if("Notification" in window && Notification.permission==="granted" && (document.hidden || !document.hasFocus())){
+    try{ new Notification("VISAR", {body: nuevos.map(x=>"Rol "+x.rol+(nombreAse(x)?" · "+nombreAse(x):"")).join("\n"), icon:"icono.svg", tag:"visar"}); }catch(e){}
+  }
+}
 
 function vistaConfig(){
   $("#titulo").textContent="Configurar"; $("#btnVolver").hidden=!token;
@@ -187,21 +286,23 @@ function vistaConfig(){
 }
 function vistaLista(){
   actual=null; $("#titulo").textContent="Informes Hábitat"; $("#btnVolver").hidden=true;
-  document.title = pendientes() ? `(${pendientes()}) Informes Hábitat` : "Informes Hábitat";
-  let h = "", h2 = "";
-  for(const [k,t,c] of GRUPOS){
+  titulo();
+  let h = "";
+  for(const [k,t,c,et] of GRUPOS){
     if(k==="aprobado") { h += "@@CARDS@@"; }
-    const l = datos.informes.filter(x=>x.estado===k).sort((a,b)=>(b.creado||"").localeCompare(a.creado||""));
-    if(!l.length && k!=="nuevo" && k!=="para_visar") continue;
+    const l = datos.informes.filter(x=>grupoDe(x)===k).sort((a,b)=>(b.creado||"").localeCompare(a.creado||""));
+    if(!l.length && k!=="para_visar") continue;
     h += `<h2>${t}${l.length&&c==="bad"?`<span class="n">${l.length}</span>`:""}</h2>`;
-    h += l.length ? l.map(x=>`<div class="card item" data-rol="${esc(x.rol)}"><div><b>Rol ${esc(x.rol)}</b>
-      <div class="muted">${esc(x.tgr?.direccion||x.direccion||"")} ${x.cliente?"· "+esc(x.cliente):""}</div></div><span class="pill ${c}">›</span></div>`).join("")
+    h += l.length ? l.map(x=>`<div class="card item" data-rol="${esc(x.rol)}" data-c="${esc(x.creado||"")}"><div><b>Rol ${esc(x.rol)}</b>
+      <div class="muted">${esc(x.tgr?.direccion||x.direccion||"")} ${x.cliente?"· "+esc(x.cliente):""}</div>
+      ${nombreAse(x)?`<div class="muted"><b>${esc(nombreAse(x))}</b>${x.total?" · "+esc(x.total):""}</div>`:""}</div><span class="pill ${c}">${et}</span></div>`).join("")
       : `<div class="muted" style="margin:0 4px 8px">Nada pendiente.</div>`;
   }
-  $("#app").innerHTML = (h.includes("@@CARDS@@") ? h.replace("@@CARDS@@", tarjetaMant() + tarjetaPagina()) : tarjetaMant() + tarjetaPagina() + h) + `<button class="fab" id="nuevo" title="Agregar informe a mano">+</button>`;
+  $("#app").innerHTML = tarjetaAvisos() + (h.includes("@@CARDS@@") ? h.replace("@@CARDS@@", tarjetaMant() + tarjetaPagina()) : tarjetaMant() + tarjetaPagina() + h) + `<button class="fab" id="nuevo" title="Agregar informe a mano">+</button>`;
+  $("#btnAvisos").onclick = activarAvisos; estadoAvisos();
   if($("#btnMant")) $("#btnMant").onclick = cambiarMant;
   enlazarPagina();
-  document.querySelectorAll(".item[data-rol]").forEach(e=>e.onclick=()=>vistaInforme(e.dataset.rol));
+  document.querySelectorAll(".item[data-rol]").forEach(e=>e.onclick=()=>vistaInforme(e.dataset.rol, e.dataset.c));
   $("#nuevo").onclick = vistaNuevo;
 }
 function vistaNuevo(){
@@ -233,7 +334,7 @@ async function verArchivo(rol, nombre, cont){
 // 15-12-2026: correo formal de empresa (Hábitat Informado, contacto@habitatinformado.cl). Aquí se ve el texto;
 // al cliente le llega el mismo texto con encabezado y firma de la marca. «inf.pdf» lo deja asesoria_web.yml.
 const PLAN_ASESORIA = "Asesoría Integral 1+2+3";
-const sinTildes = s => String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase().replace(/\s+/g," ").trim();
+const sinTildes = s => String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/\s+/g," ").trim();
 // 16-12-2026: las 4 opciones de asesoría (mismos nombres y reglas que codigoAsesoria() de Codigo.gs).
 const NOMBRE_ASESORIA = {"1":"Asesoría 1 - Entorno","2":"Asesoría 2 - Antecedentes","3":"Asesoría 3 - Mercado","123":"Asesoría 1+2+3"};
 function codigoAsesoria(inf){
@@ -262,11 +363,18 @@ function correoQueSale(inf){
     adjunto: inf.pdf || ("Informe_" + inf.rol + ".pdf")
   };
 }
-function vistaInforme(rol){
-  const inf = datos.informes.find(x=>x.rol===rol); actual=inf;
+function vistaInforme(rol, cre){
+  const inf = buscar(rol, cre); if(!inf) return vistaLista(); actual=inf; cre = inf.creado; grupoActual = grupoDe(inf);
   $("#titulo").textContent="Rol "+rol; $("#btnVolver").hidden=false;
-  const cab = `<div class="muted">${esc(inf.cliente||"")} ${inf.correo?"· "+esc(inf.correo):""}</div>`;
-  if(inf.estado==="nuevo"){
+  const modelo = nombreAse(inf);
+  const cab = `<div class="muted">${esc(inf.cliente||"")} ${inf.correo?"· "+esc(inf.correo):""}</div>` +
+    (modelo ? `<div class="dato"><span>Asesoría pedida</span><span>${esc(modelo)}</span></div>` : "") +
+    (modelo && inf.total ? `<div class="dato"><span>Total</span><span>${esc(inf.total)}</span></div>` : "");
+  if(grupoActual==="generando" && modelo){   /* pedido de la página: lo genera el servidor solo; no es el flujo antiguo */
+    $("#app").innerHTML = `<div class="card">${cab}<p><span class="pill warn">Generándose</span></p><p>El servidor lo está generando (unos minutos). Cuando quede listo, la app avisa «VISAR». Toca ↻ para revisar.</p></div>`;
+    return;
+  }
+  if(inf.estado==="nuevo" && !inf.error){   /* flujo antiguo: pedidos sin campo «asesoria» */
     $("#app").innerHTML = `<div class="card">${cab}<p><b>Informe solo con las bases</b> (Puerto Varas). No necesita certificados ni tu computador; lo que no está en las bases sale como «${FI}».</p>
       <button class="btn" id="bases">Hacer informe con las bases</button>
       <div class="muted" style="margin-top:8px">No se envía nada: queda «Para visar» y tú lo revisas completo aquí.</div></div>
@@ -279,7 +387,7 @@ function vistaInforme(rol){
     $("#bases").onclick = async () => {
       $("#bases").disabled = true; $("#bases").textContent = "Pidiendo a la nube…";
       try{
-        await cargar(); const i = datos.informes.find(x=>x.rol===rol); i.estado="en_proceso"; i.tipo="bases"; i.pedido_bases=new Date().toISOString();
+        await cargar(); const i = buscar(rol,cre); i.estado="en_proceso"; i.tipo="bases"; i.pedido_bases=new Date().toISOString();
         await guardar("app: informe con bases "+rol);
         await gh(`/actions/workflows/${WF_BASES}/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol}})});
         aviso("Listo. En unos 5 minutos queda para visar."); vistaLista();
@@ -295,7 +403,7 @@ function vistaInforme(rol){
           const rev = `/contents/certificados/ev_${rol}.pdf`, pev = await gh(rev);
           await gh(rev,{method:"PUT",body:JSON.stringify({message:"app: tasación Propiteq "+rol,content:await archivoB64($("#ev").files[0]),...(pev.sha?{sha:pev.sha}:{})})});
         }
-        await cargar(); const i = datos.informes.find(x=>x.rol===rol); i.estado="en_proceso"; i.cert_subido=new Date().toISOString();
+        await cargar(); const i = buscar(rol,cre); i.estado="en_proceso"; i.cert_subido=new Date().toISOString();
         await guardar("app: en proceso "+rol);
         await gh(`/actions/workflows/${WF}/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol,comuna:"PUERTO VARAS"}})});
         aviso("Listo. Te aviso cuando esté para visar."); vistaLista();
@@ -307,23 +415,24 @@ function vistaInforme(rol){
     $("#app").innerHTML = `<div class="card">${cab}<p>Procesando en la nube (unos minutos). Toca ↻ para revisar.</p></div>`;
     return;
   }
-  if(inf.estado==="error"){ /* 15-12-2026: la Asesoría Integral 1+2+3 no se generó; no hay nada para visar ni enviar */
-    $("#app").innerHTML = `<div class="card">${cab}<p><span class="pill bad">No se generó</span></p>
-      <div class="dato"><span>Informe</span><span>${esc(inf.plan||FI)}</span></div><div class="dato"><span>Comuna</span><span>${esc(inf.comuna||FI)}</span></div>
-      <div class="dato"><span>Motivo</span><span>${esc(inf.error||FI)}</span></div>
-      <button class="btn" id="reintentar">Generar de nuevo en el servidor</button>
-      <div class="muted" style="margin-top:8px">No se envía nada: si sale bien, queda «Para visar».</div></div>`;
-    $("#reintentar").onclick = async () => {
+  if(grupoActual==="error"){ /* 15-12-2026: la Asesoría Integral 1+2+3 no se generó; no hay nada para visar ni enviar */
+    const hayCod = codigoAsesoria(inf) !== "";   /* solo se reintenta si se sabe qué asesoría pidió: no se supone una */
+    $("#app").innerHTML = `<div class="card">${cab}<p><span class="pill bad">Error: no se generó</span></p>
+      ${modelo?"":`<div class="dato"><span>Informe</span><span>${esc(inf.plan||FI)}</span></div>`}<div class="dato"><span>Comuna</span><span>${esc(inf.comuna||FI)}</span></div>
+      <div class="dato"><span>Detalle del error</span><span>${esc(inf.error||FI)}</span></div>
+      ${hayCod?`<button class="btn" id="reintentar">Generar de nuevo en el servidor</button>
+      <div class="muted" style="margin-top:8px">No se envía nada: si sale bien, queda «Para visar».</div>`:""}</div>`;
+    if(hayCod) $("#reintentar").onclick = async () => {
       $("#reintentar").disabled = true; $("#reintentar").textContent = "Pidiendo al servidor…";
       try{
-        await gh(`/actions/workflows/asesoria_web.yml/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol,comuna:inf.comuna||"",asesoria:codigoAsesoria(inf)||"123"}})});
+        await gh(`/actions/workflows/asesoria_web.yml/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol,comuna:inf.comuna||"",asesoria:codigoAsesoria(inf)}})});
         aviso("Pedido al servidor. Toca ↻ en unos minutos."); vistaLista();
       }catch(e){ aviso("No se pudo pedir: "+e.message); $("#reintentar").disabled=false; $("#reintentar").textContent="Generar de nuevo en el servidor"; }
     };
     return;
   }
   const t = inf.tgr || {};
-  const datosHtml = [["Informe",inf.plan],["Para",inf.para],["Propietario",t.propietario],["Dirección",t.direccion||inf.direccion],["Comuna",t.comuna||inf.comuna],["Rol TGR",t.rol_tgr],["Deuda contribuciones (CLP)",t.deuda_total_clp]]
+  const datosHtml = [...(modelo?[]:[["Informe",inf.plan]]),["Para",inf.para],["Propietario",t.propietario],["Dirección",t.direccion||inf.direccion],["Comuna",t.comuna||inf.comuna],["Rol TGR",t.rol_tgr],["Deuda contribuciones (CLP)",t.deuda_total_clp]]
     .map(([a,b])=>`<div class="dato"><span>${a}</span><span>${esc(b||FI)}</span></div>`).join("");
   const visado = ["aprobado","rechazado","enviado"].includes(inf.estado);
   const arch = inf.archivos||[];
@@ -352,42 +461,72 @@ function vistaInforme(rol){
   if(!vistas.length && arch.length) arch.filter(n=>/\.(png|jpg)$/.test(n)).forEach(n=>verArchivo(rol,n,res));
   if(!arch.length) res.insertAdjacentHTML("beforeend",`<div class="muted">${FI}</div>`);
   if(!visado){
+    // 16-12-2026: un solo visado por pedido. El botón se bloquea al primer toque y, además, se revisa en GitHub que siga «para visar»
+    // (el rol 74-95 tuvo dos «visado aprobado» a 3 segundos por un doble toque).
     const visar = async (estado) => {
-      await cargar(); const i = datos.informes.find(x=>x.rol===rol);
-      i.estado=estado; i.nota_visado=$("#nota").value.trim(); i.visado=new Date().toISOString();
-      await guardar("app: visado "+estado+" "+rol);
-      if(estado==="aprobado") await gh(`/actions/workflows/enviar.yml/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol}})});
+      const clave = rol + "|" + cre;
+      if(enviando.has(clave)) return;
+      enviando.add(clave);
+      const si = $("#si"), no = $("#no"), txt = si.textContent;
+      si.disabled = true; no.disabled = true; si.textContent = "Enviando…";
+      try{
+        await cargar(); const i = buscar(rol,cre);
+        if(!i || grupoDe(i)!=="para_visar"){ aviso("Este informe ya no está para visar (ya se visó)."); enviando.delete(clave); return vistaLista(); }
+        i.estado=estado; i.nota_visado=$("#nota").value.trim(); i.visado=new Date().toISOString();
+        await guardar("app: visado "+estado+" "+rol);
+      }catch(e){
+        aviso("No se pudo guardar el visado: "+e.message); enviando.delete(clave);
+        si.disabled = false; no.disabled = false; si.textContent = txt; return;
+      }
+      if(estado==="aprobado"){
+        try{ await gh(`/actions/workflows/enviar.yml/dispatches`,{method:"POST",body:JSON.stringify({ref:"main",inputs:{rol}})}); }
+        catch(e){   // el visado quedó anotado pero el envío no se pidió: se devuelve a «para visar» para poder reintentar
+          try{ await cargar(); const i = buscar(rol,cre); if(i && i.estado==="aprobado" && !i.enviado){ i.estado="para_visar"; await guardar("app: envío no pedido, vuelve a para visar "+rol); } }catch(e2){}
+          enviando.delete(clave); aviso("No se pudo pedir el envío: "+e.message+". Intenta de nuevo."); return vistaLista();
+        }
+      }
+      enviando.delete(clave);
       aviso(estado==="aprobado"?"Enviándose al cliente…":"Visado guardado"); vistaLista();
     };
     $("#si").onclick = () => { if(!/@/.test(inf.correo||"")) return aviso("Falta el correo del cliente"); visar("aprobado"); };
     $("#no").onclick = () => visar("rechazado");
     $("#guardarCor").onclick = async () => {
       const cor=$("#corV").value.trim(); if(cor && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cor)) return aviso("Correo mal escrito");
-      await cargar(); const i = datos.informes.find(x=>x.rol===rol);
+      await cargar(); const i = buscar(rol,cre);
       i.cliente=$("#cliV").value.trim(); i.correo=cor;
       await guardar("app: cliente y correo "+rol); aviso("Guardado"); vistaInforme(rol);
     };
   }
 }
+let revisando = false;
 async function revisarNuevos(){
-  const antes = pendientes();
-  try{ await cargar(); }catch(e){ return; }
-  const ahora = pendientes();
-  if(ahora > antes && "Notification" in window && Notification.permission==="granted")
-    new Notification("Informes Hábitat", {body:`Tienes ${ahora} informe(s) pendiente(s)`, icon:"icono.svg"});
-  if(!actual) vistaLista();
+  if(!token || revisando || enviando.size) return;
+  revisando = true;
+  try{
+    if(!(await cargar(true))) return;          // 304: nada cambió
+    avisarVisar();
+    if(!actual) vistaLista();
+    else{                                       // si estoy mirando un pedido y cambió de estado, se vuelve a dibujar
+      const n = buscar(actual.rol, actual.creado);
+      if(n && grupoDe(n)!==grupoActual) vistaInforme(n.rol, n.creado);
+    }
+  }catch(e){ /* sin red o límite de GitHub: se reintenta en el próximo ciclo */ }
+  finally{ revisando = false; }
 }
 async function inicio(){
   if(!token) return vistaConfig();
-  try{ await cargar(); await leerMant(); actual ? vistaInforme(actual.rol) : vistaLista(); }
+  try{ await cargar(); await leerMant(); avisarVisar(); actual ? vistaInforme(actual.rol, actual.creado) : vistaLista(); }
   catch(e){ aviso("No se pudo conectar: "+e.message); vistaConfig(); }
-  if("Notification" in window && Notification.permission==="default") Notification.requestPermission();
 }
 $("#btnVolver").onclick = vistaLista;
 $("#btnRec").onclick = inicio;
 $("#titulo").ondblclick = vistaConfig;
-setInterval(revisarNuevos, 60000);
+// Si ya activaste los avisos antes, el primer toque en la pantalla deja listo el sonido (los navegadores no dejan sonar sin un toque).
+document.addEventListener("pointerdown", () => { if(localStorage.getItem("avisos_on")==="1") prepararAudio(); }, {once:true});
+setInterval(revisarNuevos, 45000);
 inicio();
 </script>
 </body>
 </html>
+
+
